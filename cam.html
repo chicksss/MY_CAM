@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fast Camera</title>
+<meta name="claude:search" content="A fast phone camera web app. Tap the shutter to snap and save a photo instantly, or hold it for burst mode. Switch front and back cameras, and save photos to your phone. Similar to a simple camera or burst-shot app.">
+<style>
+:root{--bg:#000;--fg:#fff;--dim:#ffffffb3;--accent:#ffd60a;--panel:#ffffff1f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#000;--fg:#fff}}
+:root[data-theme="dark"]{--bg:#000;--fg:#fff}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,system-ui,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+#app{position:relative;height:100%;display:flex;flex-direction:column}
+#stage{position:relative;flex:1;min-height:0;background:#111;overflow:hidden}
+video{width:100%;height:100%;object-fit:cover;display:block}
+video.front{transform:scaleX(-1)}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+#flash.on{opacity:.8;transition:none}
+#msg{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:24px;line-height:1.5;color:var(--dim);background:#000c}
+#msg.show{display:flex}
+#msg button{margin-top:14px}
+#top{position:absolute;top:10px;left:10px;right:10px;display:flex;justify-content:space-between;gap:8px}
+.pill{background:#0008;border:1px solid #fff3;color:var(--fg);border-radius:999px;padding:8px 14px;font-size:14px;backdrop-filter:blur(8px)}
+.pill.on{background:var(--accent);color:#000;border-color:var(--accent)}
+#bar{display:flex;align-items:center;justify-content:space-around;padding:14px 16px 18px;background:var(--bg)}
+#thumb{width:56px;height:56px;border-radius:12px;background:var(--panel) center/cover;border:2px solid #fff4;position:relative}
+#count{position:absolute;top:-8px;right:-8px;background:var(--accent);color:#000;font-size:12px;font-weight:700;min-width:22px;height:22px;border-radius:11px;display:none;align-items:center;justify-content:center;padding:0 5px}
+#flip,#saveall{width:56px;height:56px;border-radius:50%;border:0;background:var(--panel);color:var(--fg);font-size:22px}
+#saveall{font-size:12px;font-weight:600;display:none;border-radius:14px}
+button{font:inherit;color:inherit;cursor:pointer}
+#toast{position:absolute;left:50%;bottom:130px;transform:translateX(-50%);background:#000b;padding:8px 14px;border-radius:999px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;white-space:nowrap}
+#toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <video id="v" autoplay playsinline muted></video>
+    <div id="flash"></div>
+    <div id="top">
+      <button class="pill on" id="auto">Auto-save: on</button>
+      <button class="pill" id="res">HD</button>
+    </div>
+    <div id="msg"><div><div id="msgt">Starting camera…</div><button class="pill" id="retry" style="display:none">Allow camera</button></div></div>
+    <div id="toast"></div>
+  </div>
+  <div id="bar">
+    <div id="thumb" aria-label="Last photo"><span id="count"></span></div>
+    <button id="saveall">Save all</button>
+    <button id="flip" aria-label="Switch camera">⟲</button>
+  </div>
+</div>
+<script>
+(function(){
+  var v=document.getElementById('v'),msg=document.getElementById('msg'),msgt=document.getElementById('msgt'),retry=document.getElementById('retry');
+  var stage=document.getElementById('stage'),thumb=document.getElementById('thumb'),countEl=document.getElementById('count');
+  var flash=document.getElementById('flash'),toast=document.getElementById('toast'),autoBtn=document.getElementById('auto');
+  var resBtn=document.getElementById('res'),saveAllBtn=document.getElementById('saveall'),flipBtn=document.getElementById('flip');
+  var stream=null,facing='environment',hd=true,auto=true,roll=[],total=0,dl=null,chain=Promise.resolve(),holdT=null,burstI=null,burst=false,thumbURL=null;
+  var cv=document.createElement('canvas'),ctx=cv.getContext('2d');
+
+  try{ if(window.claude&&claude.use){ claude.use('downloads').then(function(d){dl=d;}).catch(function(){}); } }catch(e){}
+
+  function say(t){toast.textContent=t;toast.classList.add('show');clearTimeout(say.t);say.t=setTimeout(function(){toast.classList.remove('show');},1600);}
+
+  function start(){
+    if(stream){stream.getTracks().forEach(function(t){t.stop();});}
+    msgt.textContent='Starting camera…';retry.style.display='none';msg.classList.add('show');
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){msgt.textContent='Camera isn’t available here. Open this page directly in your phone’s browser over https.';return;}
+    var c={audio:false,video:{facingMode:{ideal:facing},width:{ideal:hd?4096:1280},height:{ideal:hd?2160:720}}};
+    navigator.mediaDevices.getUserMedia(c).then(function(s){
+      stream=s;v.srcObject=s;v.classList.toggle('front',facing==='user');
+      v.onloadedmetadata=function(){msg.classList.remove('show');say('Tap anywhere to shoot');};
+    }).catch(function(e){
+      msgt.textContent='Couldn’t open the camera ('+(e.name||'error')+'). Allow camera access, or open this page directly in your phone’s browser.';
+      retry.style.display='inline-block';
+    });
+  }
+
+  function stamp(){
+    var d=new Date(),p=function(n,l){return String(n).padStart(l||2,'0');};
+    return 'IMG_'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())+'_'+p(d.getMilliseconds(),3)+'.jpg';
+  }
+
+  function saveBlob(item){
+    chain=chain.then(function(){
+      if(dl){return dl.save({filename:item.name,data:item.blob}).then(function(){item.saved=true;say('Saved');}).catch(function(e){
+        if(e&&e.code==='declined'){say('Not saved');}else{return fallback(item);}
+      });}
+      return fallback(item);
+    }).then(refresh);
+    return chain;
+  }
+  function fallback(item){
+    var u=URL.createObjectURL(item.blob),a=document.createElement('a');
+    a.href=u;a.download=item.name;document.body.appendChild(a);a.click();a.remove();
+    setTimeout(function(){URL.revokeObjectURL(u);},4000);item.saved=true;
+  }
+  function refresh(){
+    var n=roll.filter(function(i){return !i.saved;}).length;
+    saveAllBtn.style.display=n?'block':'none';saveAllBtn.textContent='Save '+n;
+    countEl.style.display=total?'flex':'none';countEl.textContent=total;
+  }
+
+  function snap(){
+    if(!stream||!v.videoWidth)return;
+    cv.width=v.videoWidth;cv.height=v.videoHeight;
+    if(facing==='user'){ctx.setTransform(-1,0,0,1,cv.width,0);}else{ctx.setTransform(1,0,0,1,0,0);}
+    ctx.drawImage(v,0,0);
+    var name=stamp();total++;
+    flash.classList.add('on');requestAnimationFrame(function(){requestAnimationFrame(function(){flash.classList.remove('on');});});
+    if(navigator.vibrate)navigator.vibrate(8);
+    cv.toBlob(function(b){
+      if(!b)return;
+      var item={name:name,blob:b,saved:false};roll.push(item);
+      if(thumbURL)URL.revokeObjectURL(thumbURL);thumbURL=URL.createObjectURL(b);thumb.style.backgroundImage='url('+thumbURL+')';
+      refresh();
+      if(auto&&!burst)saveBlob(item);
+    },'image/jpeg',0.92);
+  }
+
+  stage.style.touchAction='none';
+  function down(e){
+    if(e.target.closest('button'))return;
+    e.preventDefault();burst=false;snap();
+    holdT=setTimeout(function(){burst=true;burstI=setInterval(snap,130);say('Burst');},350);
+  }
+  function up(){
+    clearTimeout(holdT);
+    if(burstI){clearInterval(burstI);burstI=null;setTimeout(function(){burst=false;refresh();},200);}
+  }
+  stage.addEventListener('pointerdown',down);
+  ['pointerup','pointercancel','pointerleave'].forEach(function(k){stage.addEventListener(k,up);});
+  document.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();snap();}});
+
+  saveAllBtn.onclick=function(){roll.filter(function(i){return !i.saved;}).forEach(saveBlob);};
+  flipBtn.onclick=function(){facing=facing==='user'?'environment':'user';start();};
+  autoBtn.onclick=function(){auto=!auto;autoBtn.textContent='Auto-save: '+(auto?'on':'off');autoBtn.classList.toggle('on',auto);};
+  resBtn.onclick=function(){hd=!hd;resBtn.textContent=hd?'HD':'Fast';start();};
+  retry.onclick=start;
+  document.addEventListener('visibilitychange',function(){if(!document.hidden&&(!stream||!stream.active))start();});
+  start();
+})();
+</script>
+</body>
+</html>
